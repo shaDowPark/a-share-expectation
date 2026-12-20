@@ -1,0 +1,77 @@
+name: 更新预期差看板并部署 GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+  schedule:
+    # GitHub Actions 使用 UTC 时间（北京时间 = UTC + 8）
+    # 交易日关键预期节点自动抓取：
+    #   08:30 (UTC 00:30) 盘前定调（吸收隔夜公告、新发研报与当日日历）
+    #   12:05 (UTC 04:05) 午间更新（吸收午间公告与快讯）
+    #   16:35 (UTC 08:35) 盘后初复盘
+    #   19:35 (UTC 11:35) 晚间公告第一波高峰
+    #   21:35 (UTC 13:35) 晚间公告与机构调研全量落地
+    - cron: "30 0 * * 1-5"
+    - cron: "5 4 * * 1-5"
+    - cron: "35 8,11,13 * * 1-5"
+    # 周末（周日 20:00 北京时间 = UTC 12:00）抓取一次周度研报与下周事件日历
+    - cron: "0 12 * * 0"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-expectation"
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 采集基本面与信息面多源预期数据
+        run: |
+          python3 fetch_expectation.py --out data.json --fallback-js data-fallback.js
+
+      - name: 若数据有变化则自动提交回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet data.json data-fallback.js; then
+            git add data.json data-fallback.js
+            git commit -m "chore(data): 自动更新预期差研判快照 [skip ci]"
+            git push
+          else
+            echo "数据无变化，跳过提交"
+          fi
+
+      - name: 准备 Pages 静态发布目录
+        run: |
+          mkdir -p _site
+          cp index.html styles.css app.js data.json data-fallback.js .nojekyll _site/
+
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传静态产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: 发布到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
