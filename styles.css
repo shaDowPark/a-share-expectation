@@ -295,6 +295,37 @@ html, body {
 }
 .status-pill.is-warn { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
 
+.live-quote-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.live-quote-pill.is-fresh {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+.btn-live-quote.is-busy {
+  opacity: 0.8;
+  pointer-events: none;
+}
+.news-live-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 /* 主导航 Tab */
 .main-tabs {
   display: flex;

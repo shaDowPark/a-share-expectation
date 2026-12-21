@@ -25,6 +25,26 @@
     falsified: { label: '已证伪', cls: 'st-falsified' },
   };
 
+  const NEWS_THEME_RULES = [
+    ['AI算力/大模型', /人工智能|AI|大模型|算力|芯片|半导体|GPU|机器人|具身智能|智能终端/],
+    ['新能源/电池', /新能源|电池|储能|光伏|风电|氢能|锂电|充电|绿电/],
+    ['医药生物', /医药|中医药|创新药|生物|医疗|疫苗|医保|临床/],
+    ['汽车/低空', /汽车|智能驾驶|自动驾驶|低空|飞行汽车|无人机|航空|航天/],
+    ['消费/内需', /消费|零售|白酒|旅游|文化|影视|老字号|家电|电商/],
+    ['材料/制造', /复合材料|新材料|化工|有色|稀土|钢铁|煤炭|高端制造|工业/],
+    ['宏观/政策', /央行|美联储|CPI|PPI|PMI|GDP|LPR|社融|利率|降息|财政|经济会议|发改委|工信部|商务部|证监会/],
+    ['金融/资本', /资本市场|金融|券商|银行|保险|跨境|数字货币|外汇/],
+  ];
+
+  function inferNewsThemes(text) {
+    const out = [];
+    for (const [label, re] of NEWS_THEME_RULES) {
+      if (re.test(text)) out.push(label);
+      if (out.length >= 2) break;
+    }
+    return out.length ? out : ['综合快讯'];
+  }
+
   const $ = (id) => document.getElementById(id);
 
   const state = {
@@ -59,6 +79,11 @@
     timerId: null,
     jsonpSeq: 0,
     toastTimer: null,
+    liveQuoteUpdatedAt: '',
+    liveQuoteSource: '',
+    liveNewsUpdatedAt: '',
+    isRefreshingQuotes: false,
+    isRefreshingNews: false,
   };
 
   /* ========================================================================
@@ -151,7 +176,9 @@
       price: live.price ?? s.price,
       pct: live.pct ?? s.pct,
       pct_20d: live.pct_20d ?? s.pct_20d,
+      turnover: live.turnover ?? s.turnover,
       pe_ttm: live.pe_ttm ?? s.pe_ttm,
+      pb: live.pb ?? s.pb,
       mv_yi: live.mv_yi ?? s.mv_yi,
     };
   }
@@ -213,12 +240,13 @@
     updateHeaderAndKpis(sourceLabel);
     renderAll();
 
-    // 异步联动人气榜 & 刷新实时行情
+    // 异步联动人气榜、腾讯秒刷全池实时行情、免 Token 拉取最新 7x24 快讯
     loadHotRanksLinkage();
     refreshLiveQuotes(false);
+    refreshLiveFastNews(false);
 
     if (showFeedback) {
-      showToast(`已同步最新预期快照（共 ${(payload.stocks || []).length} 只标的）`);
+      showToast(`已重载预期快照（共 ${(payload.stocks || []).length} 只标的）`);
     }
   }
 
@@ -301,55 +329,232 @@
     });
   }
 
-  async function refreshLiveQuotes(manual = false) {
-    if (!state.data) return;
-    const labelEl = $('liveQuoteLabel');
-    if (manual && labelEl) labelEl.textContent = '同步中…';
+  function loadGtimgBatch(codes, timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      if (!codes.length) {
+        resolve(0);
+        return;
+      }
+      const syms = codes.map((c) => c.toLowerCase());
+      const script = document.createElement('script');
+      script.async = true;
+      script.charset = 'gbk';
+      script.referrerPolicy = 'no-referrer';
+      let done = false;
 
-    // 收集预期池前 120 只 + 个人跟踪本所有标的
-    const codeSet = new Set();
-    (state.data.stocks || []).slice(0, 120).forEach((s) => codeSet.add(s.code));
-    state.journal.forEach((j) => codeSet.add(normalizeInputCode(j.code)));
-    const codes = Array.from(codeSet).filter(Boolean);
-    if (!codes.length) return;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (script.parentNode) script.parentNode.removeChild(script);
+      };
 
-    let updated = 0;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        let count = 0;
+        if (ok) {
+          syms.forEach((sym, idx) => {
+            const varName = `v_${sym}`;
+            const raw = window[varName];
+            if (typeof raw === 'string' && raw.includes('~')) {
+              const parts = raw.split('~');
+              if (parts.length >= 47) {
+                const toN = (v) => {
+                  const n = Number(v);
+                  return v !== '' && Number.isFinite(n) ? n : null;
+                };
+                const code = codes[idx];
+                const prev = state.liveQuotes.get(code) || {};
+                const price = toN(parts[3]);
+                const pct = toN(parts[32]);
+                const turnover = toN(parts[38]);
+                const peTtm = toN(parts[39]);
+                const mvYi = toN(parts[45]);
+                const pb = toN(parts[46]);
+                if (price != null && price > 0) {
+                  state.liveQuotes.set(code, {
+                    ...prev,
+                    price,
+                    pct,
+                    turnover,
+                    pe_ttm: peTtm,
+                    pb,
+                    mv_yi: mvYi != null ? Math.round(mvYi * 10) / 10 : prev.mv_yi,
+                  });
+                  count++;
+                }
+              }
+            }
+          });
+        }
+        resolve(count);
+      };
+
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      script.onload = () => finish(true);
+      script.onerror = () => finish(false);
+      script.src = `https://qt.gtimg.cn/q=${syms.join(',')}&_=${Date.now()}`;
+      document.head.appendChild(script);
+    });
+  }
+
+  async function loadEastmoneyFallbackBatch(codes) {
+    let count = 0;
     const batchSize = 40;
     for (let i = 0; i < codes.length; i += batchSize) {
       const batch = codes.slice(i, i + batchSize);
       const secids = batch.map(codeToSecid).join(',');
-      const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=f2,f3,f9,f12,f20,f110,f115&secids=${encodeURIComponent(secids)}`;
+      const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&fields=f2,f3,f8,f9,f12,f20,f23,f110,f115&secids=${encodeURIComponent(secids)}`;
       try {
-        const res = await fetchJsonp(url, 'cb', 8000);
+        const res = await fetchJsonp(url, 'cb', 5000);
         const diff = (res && res.data && res.data.diff) || [];
         diff.forEach((row) => {
           const digits = String(row.f12 || '').trim();
           if (!digits) return;
           const code = normalizeInputCode(digits);
           const mv = Number(row.f20);
+          const prev = state.liveQuotes.get(code) || {};
           state.liveQuotes.set(code, {
-            price: Number.isFinite(Number(row.f2)) ? Number(row.f2) : null,
-            pct: Number.isFinite(Number(row.f3)) ? Number(row.f3) : null,
-            pct_20d: Number.isFinite(Number(row.f110)) ? Number(row.f110) : null,
-            pe_ttm: Number.isFinite(Number(row.f115)) ? Number(row.f115) : (Number.isFinite(Number(row.f9)) ? Number(row.f9) : null),
-            mv_yi: Number.isFinite(mv) && mv > 0 ? Math.round((mv / 1e8) * 10) / 10 : null,
+            ...prev,
+            price: Number.isFinite(Number(row.f2)) ? Number(row.f2) : prev.price,
+            pct: Number.isFinite(Number(row.f3)) ? Number(row.f3) : prev.pct,
+            turnover: Number.isFinite(Number(row.f8)) ? Number(row.f8) : prev.turnover,
+            pct_20d: Number.isFinite(Number(row.f110)) ? Number(row.f110) : prev.pct_20d,
+            pe_ttm: Number.isFinite(Number(row.f115)) ? Number(row.f115) : (Number.isFinite(Number(row.f9)) ? Number(row.f9) : prev.pe_ttm),
+            pb: Number.isFinite(Number(row.f23)) ? Number(row.f23) : prev.pb,
+            mv_yi: Number.isFinite(mv) && mv > 0 ? Math.round((mv / 1e8) * 10) / 10 : prev.mv_yi,
           });
-          updated++;
+          count++;
         });
       } catch (e) {
-        // 离线或限流时静默保留快照价
+        break; // 东财限流即刻停止，避免等待
       }
     }
+    return count;
+  }
 
-    if (labelEl) labelEl.textContent = '刷新行情';
+  async function refreshLiveQuotes(manual = false) {
+    if (!state.data || state.isRefreshingQuotes) return;
+    state.isRefreshingQuotes = true;
+
+    const btn = $('liveQuoteBtn');
+    const labelEl = $('liveQuoteLabel');
+    const statusEl = $('liveQuoteStatus');
+    const t0 = performance.now();
+
+    if (btn) btn.classList.add('is-busy');
+    if (manual && labelEl) labelEl.textContent = '秒刷中…';
+    if (statusEl && manual) statusEl.textContent = '正在直连腾讯刷新全池行情…';
+
+    // 全池所有预期标的（320只）+ 个人跟踪本所有标的
+    const codeSet = new Set();
+    (state.data.stocks || []).forEach((s) => codeSet.add(s.code));
+    state.journal.forEach((j) => codeSet.add(normalizeInputCode(j.code)));
+    const codes = Array.from(codeSet).filter(Boolean);
+
+    let updated = 0;
+    let sourceName = '腾讯直连';
+
+    try {
+      // 1) 主力：腾讯财经并行批拉（每批 60 只，6 批并发约 0.4s 全池刷完）
+      const chunks = [];
+      for (let i = 0; i < codes.length; i += 60) {
+        chunks.push(codes.slice(i, i + 60));
+      }
+      const counts = await Promise.all(chunks.map((chunk) => loadGtimgBatch(chunk, 6500)));
+      updated = counts.reduce((acc, n) => acc + n, 0);
+
+      // 2) 备选兜底：若腾讯失败则降级东财 JSONP
+      if (updated === 0) {
+        sourceName = '东财备用';
+        updated = await loadEastmoneyFallbackBatch(codes.slice(0, 120));
+      }
+    } finally {
+      state.isRefreshingQuotes = false;
+      if (btn) btn.classList.remove('is-busy');
+      if (labelEl) labelEl.textContent = '刷新行情';
+    }
+
+    const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
+    const nowStr = new Date().toTimeString().slice(0, 8);
+
     if (updated > 0) {
+      state.liveQuoteUpdatedAt = nowStr;
+      state.liveQuoteSource = sourceName;
+      if (statusEl) {
+        statusEl.textContent = `⚡ 行情实时 ${nowStr}（${sourceName} · ${updated}只）`;
+        statusEl.classList.add('is-fresh');
+      }
       renderScatterChart();
       renderRadarTable();
       if (state.activeTab === 'journal') renderJournal();
-      if (manual) showToast(`实时行情已刷新（${updated} 只标的）`);
-    } else if (manual) {
-      showToast('行情接口暂不可达，继续使用快照数据');
+      if (manual) {
+        showToast(`实时行情已刷新：${updated} 只标的（${sourceName} · ${elapsedSec}s）`);
+        // 手动点刷新时也顺带拉一次最新 7x24 电报
+        refreshLiveFastNews(false);
+      }
+    } else {
+      if (statusEl) {
+        statusEl.textContent = '使用快照行情（直连暂不可达）';
+        statusEl.classList.remove('is-fresh');
+      }
+      if (manual) showToast('实时行情暂不可达，继续展示快照数据');
     }
+  }
+
+  async function refreshLiveFastNews(manual = false) {
+    if (!state.data || state.isRefreshingNews) return;
+    state.isRefreshingNews = true;
+    const btn = $('liveNewsBtn');
+    if (btn && manual) btn.textContent = '拉取中…';
+
+    const baseUrl = `https://np-weblist.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=35&req_trace=${Date.now()}`;
+    let payload = null;
+    try {
+      const resp = await fetch(baseUrl, { cache: 'no-store' });
+      if (resp.ok) payload = await resp.json();
+    } catch (e) {
+      // CORS 受限时自动回退 JSONP (callback=)
+      try {
+        payload = await fetchJsonp(baseUrl, 'callback', 7000);
+      } catch (e2) {
+        payload = null;
+      }
+    } finally {
+      state.isRefreshingNews = false;
+      if (btn) btn.textContent = '⚡ 实时拉取电报';
+    }
+
+    const list = payload && payload.data && payload.data.fastNewsList;
+    if (Array.isArray(list) && list.length > 0) {
+      const mapped = list.map((r) => {
+        const title = String(r.title || '').trim();
+        const summary = String(r.summary || '').trim();
+        const isRed = String(r.titleColor || '0') !== '0' && String(r.titleColor || '') !== '';
+        return {
+          id: String(r.code || ''),
+          time: String(r.showTime || ''),
+          title: title || summary.slice(0, 46),
+          summary,
+          is_red: isRed,
+          themes: inferNewsThemes(`${title} ${summary}`),
+        };
+      }).filter((x) => x.title || x.summary);
+
+      if (mapped.length > 0) {
+        state.data.fast_news = mapped;
+        state.liveNewsUpdatedAt = new Date().toTimeString().slice(0, 8);
+        if ($('subCntNews')) $('subCntNews').textContent = mapped.length;
+        if (state.activeTab === 'catalysts' && state.catSub === 'news') {
+          renderCatalysts();
+        }
+        if (manual) {
+          showToast(`已直连拉取最新 ${mapped.length} 条 7×24 重磅电报（最新 ${mapped[0].time.slice(11, 19) || ''}）`);
+        }
+        return;
+      }
+    }
+    if (manual) showToast('实时电报接口暂不可达，继续显示快照电报');
   }
 
   /* ========================================================================
@@ -369,7 +574,7 @@
     if ($('metaNote')) $('metaNote').textContent = meta.note || '';
     if ($('pageRefreshTime')) {
       const now = new Date();
-      $('pageRefreshTime').textContent = `刷新 ${now.toTimeString().slice(0, 8)}`;
+      $('pageRefreshTime').textContent = `重载 ${now.toTimeString().slice(0, 8)}`;
     }
 
     // Tab 徽章
@@ -982,7 +1187,19 @@
       if (kw) rows = rows.filter((n) => `${n.title} ${n.summary} ${(n.themes || []).join(' ')}`.toLowerCase().includes(kw));
       if (state.catQuick === 'sa') rows = rows.filter((n) => n.is_red);
 
-      container.innerHTML = rows.length
+      const liveBar = `
+        <div class="news-live-bar">
+          <span>
+            <strong>东财 7×24 实时电报</strong> ·
+            ${state.liveNewsUpdatedAt
+              ? `<span class="text-emerald">已前端直连更新于 ${esc(state.liveNewsUpdatedAt)}</span>（免配置直达分钟级快讯）`
+              : '当前展示快照电报，点击右侧按钮可免登录直连拉取最新电报'}
+          </span>
+          <span class="num text-muted">最新一条：${esc((rows[0] && rows[0].time) || '--')}</span>
+        </div>
+      `;
+
+      container.innerHTML = liveBar + (rows.length
         ? `<div class="news-grid">${rows.map((n) => `
             <article class="news-card ${n.is_red ? 'is-red' : ''}">
               <div class="news-head">
@@ -993,7 +1210,7 @@
               <div class="news-summary">${esc(n.summary)}</div>
             </article>
           `).join('')}</div>`
-        : '<div class="empty-state">暂无匹配的 7×24 快讯</div>';
+        : '<div class="empty-state">暂无匹配的 7×24 快讯</div>');
     } else {
       // 排雷：未来 30 日解禁 + 股东减持
       let unlocks = state.data.unlocks || [];
@@ -1540,6 +1757,7 @@
         state.catSub = btn.dataset.sub;
         $('catSubtabs').querySelectorAll('.subtab-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
         renderCatalysts();
+        if (state.catSub === 'news') refreshLiveFastNews(false);
       }
       const pill = e.target.closest('[data-cf]');
       if (pill) {
@@ -1547,6 +1765,14 @@
         $('catQuickPills').querySelectorAll('.pill-btn').forEach((b) => b.classList.toggle('is-active', b === pill));
         renderCatalysts();
       }
+    });
+    $('liveNewsBtn')?.addEventListener('click', () => {
+      state.catSub = 'news';
+      $('catSubtabs')?.querySelectorAll('.subtab-btn').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.sub === 'news');
+      });
+      renderCatalysts();
+      refreshLiveFastNews(true);
     });
     $('catSearch')?.addEventListener('input', (e) => {
       state.catSearch = e.target.value;

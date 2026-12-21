@@ -48,8 +48,8 @@
         </div>
 
         <div class="header-actions">
-          <button id="liveQuoteBtn" class="btn-header" type="button" title="直连东方财富刷新当前池实时行情">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <button id="liveQuoteBtn" class="btn-header btn-live-quote" type="button" title="腾讯直连 0.5s 秒刷全池实时行情 + 最新 7×24 电报（东财备用）">
+            <svg class="icon icon-spin-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
             </svg>
             <span id="liveQuoteLabel">刷新行情</span>
@@ -91,7 +91,9 @@
         <div class="snapshot-right">
           <span id="hotSyncStatus">人气榜联动检测中…</span>
           <span class="sep">·</span>
-          <span id="pageRefreshTime">同步 --:--:--</span>
+          <span id="liveQuoteStatus" class="live-quote-pill">行情同步中…</span>
+          <span class="sep">·</span>
+          <span id="pageRefreshTime">快照重载 --:--:--</span>
         </div>
       </div>
 
@@ -293,6 +295,7 @@
           <button class="pill-btn is-active" type="button" data-cf="all">全部</button>
           <button class="pill-btn" type="button" data-cf="sa">仅看 S/A 级 / 加红</button>
           <button class="pill-btn" type="button" data-cf="risk">仅看负面排雷</button>
+          <button id="liveNewsBtn" class="btn-outline" type="button" title="免登录直连东方财富拉取分钟级最新 7×24 重磅电报">⚡ 实时拉取电报</button>
         </div>
       </div>
       <div id="catalystsContent"></div>
