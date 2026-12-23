@@ -32,12 +32,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fetch-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
-
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
@@ -75,6 +71,16 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: "_site"
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 等待 Artifact 元数据索引同步
+        run: sleep 5
 
       - name: 发布到 GitHub Pages
         id: deployment
